@@ -3,7 +3,7 @@ import { Button, Modal } from 'antd'
 import { DownloadOutlined } from '@ant-design/icons'
 import { downloadBackup, parseBackup } from './backup'
 
-export default function BackupDialog({ budget, onRestore, onClose }) {
+export default function SettingsDialog({ budget, onRestore, onStartDemo, onClose }) {
   const [candidate, setCandidate] = useState(null)
   const [reading, setReading] = useState(false)
   const [error, setError] = useState('')
@@ -31,7 +31,7 @@ export default function BackupDialog({ budget, onRestore, onClose }) {
   }
 
   return (
-    <Modal open title="Backup and restore" footer={null} onCancel={onClose}>
+    <Modal open title="Settings" footer={null} onCancel={onClose}>
       <div className="backup-content">
         <section>
           <h3>Export backup</h3>
@@ -54,6 +54,11 @@ export default function BackupDialog({ budget, onRestore, onClose }) {
             }}>Restore and replace</Button>
           </div>}
           {error && <p className="photo-error" role="alert">{error}</p>}
+        </section>
+        <section>
+          <h3>Demo data</h3>
+          <p>Explore a sample budget without changing your own records.</p>
+          <Button onClick={onStartDemo}>Try demo</Button>
         </section>
       </div>
       <div className="modal-actions"><Button onClick={onClose}>Done</Button></div>

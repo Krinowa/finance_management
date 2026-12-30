@@ -3,7 +3,7 @@ import { Button, Form, InputNumber, Modal, Popconfirm } from 'antd'
 import { HomeOutlined, ArrowDownOutlined, ArrowUpOutlined, ArrowRightOutlined, EditOutlined, FundOutlined, HistoryOutlined, LeftOutlined, PlusOutlined, RightOutlined, ShoppingOutlined, WalletOutlined, DeleteOutlined, BarChartOutlined } from '@ant-design/icons'
 import { currentMonth, getPlan, money, monthLabel, shiftMonth, sumBy, toCents } from './budget'
 import { readBudget, writeBudget } from './budgetStorage'
-import BackupDialog from './BackupDialog'
+import SettingsDialog from './SettingsDialog'
 import FixedDeposits from './FixedDeposits'
 import InvestmentHoldings from './InvestmentHoldings'
 import { summarizeHoldings } from './holdings'
@@ -34,7 +34,7 @@ function App() {
   const transactionAmount = useRef(null)
   const [alerts, alertsHolder] = Modal.useModal()
   const [storageError, setStorageError] = useState(false)
-  const [backupOpen, setBackupOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
   const plan = getPlan(plans, month)
   const spending = plan.categories.filter(category => category.kind === 'spending')
   const savings = plan.categories.filter(category => category.kind === 'saving')
@@ -70,6 +70,7 @@ function App() {
       setDemo({ ...createDemoBudget(), previousMonth: month })
       setMonth(currentMonth)
     }
+    setSettingsOpen(false)
     window.scrollTo(0, 0)
   }
 
@@ -87,7 +88,7 @@ function App() {
     if (!writeBudget(budget)) return false
     setSavedBudget(budget)
     setStorageError(false)
-    setBackupOpen(false)
+    setSettingsOpen(false)
     setMonth(currentMonth)
     navigate('overview')
     return true
@@ -250,8 +251,8 @@ function App() {
           </nav>
           <div className="header-controls">
             <span className="device-status"><span className="status-dot" /> Saved on this device</span>
-            {!demo && <button type="button" className="demo-toggle" onClick={() => setBackupOpen(true)}>Backup</button>}
-            <button type="button" className="demo-toggle" aria-pressed={Boolean(demo)} onClick={toggleDemo}>{demo ? 'Exit demo' : 'Try demo'}</button>
+            {!demo && <button type="button" className="header-action" onClick={() => setSettingsOpen(true)}>Settings</button>}
+            {demo && <button type="button" className="header-action exit-demo" onClick={toggleDemo}>Exit demo</button>}
           </div>
         </div>
       </header>
@@ -318,7 +319,7 @@ function App() {
           {activityPanel(true)}
         </>}
       </main>
-      {backupOpen && <BackupDialog budget={savedBudget} onRestore={restoreBudget} onClose={() => setBackupOpen(false)} />}
+      {settingsOpen && <SettingsDialog budget={savedBudget} onStartDemo={toggleDemo} onRestore={restoreBudget} onClose={() => setSettingsOpen(false)} />}
       {dialog && <Modal open title={dialog.type === 'plan' ? `Plan for ${monthLabel(month)}` : dialog.type === 'income' ? 'Edit monthly income' : dialog.type === 'entry' ? (dialog.recurring ? 'Review recurring expense' : editingEntry ? 'Edit transaction' : dialog.category?.kind === 'saving' ? 'Add savings' : 'Add expense') : editingCategory ? 'Edit category' : 'Add category'} onCancel={() => dialog.type === 'category' ? closeCategory() : setDialog(null)} footer={null} destroyOnHidden afterOpenChange={open => { if (open && dialog.type === 'entry') transactionAmount.current?.focus() }}>
         {dialog.type === 'plan'
           ? <PlanBreakdown spending={spending} savings={savings} onClose={() => setDialog(null)}
