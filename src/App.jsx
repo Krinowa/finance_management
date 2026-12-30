@@ -1,8 +1,15 @@
 import { useRef, useState } from 'react'
 import { Button, Form, InputNumber, Modal, Popconfirm } from 'antd'
 import { HomeOutlined, ArrowDownOutlined, ArrowUpOutlined, ArrowRightOutlined, EditOutlined, FundOutlined, HistoryOutlined, LeftOutlined, PlusOutlined, RightOutlined, ShoppingOutlined, WalletOutlined, DeleteOutlined, BarChartOutlined } from '@ant-design/icons'
-import { currentMonth, getPlan, money, monthLabel, readPlans, readRecurring, shiftMonth, storageKey, sumBy, toCents } from './budget'
+import { currentMonth, getPlan, money, monthLabel, shiftMonth, sumBy, toCents } from './budget'
+import { readBudget, writeBudget } from './budgetStorage'
+import BackupDialog from './BackupDialog'
+import FixedDeposits from './FixedDeposits'
+import InvestmentHoldings from './InvestmentHoldings'
+import { summarizeHoldings } from './holdings'
+import { createDemoBudget } from './demoBudget'
 import Spending from './Spending'
+import PlanBreakdown from './PlanBreakdown'
 import TransactionForm from './TransactionForm'
 import Recurring from './Recurring'
 import CategoryForm, { CategoryIcon } from './CategoryForm'
@@ -12,18 +19,22 @@ const navigation = [
   { key: 'overview', label: 'Home', icon: HomeOutlined },
   { key: 'activity', label: 'Activity', icon: HistoryOutlined },
   { key: 'spending', label: 'Spending', icon: BarChartOutlined },
+  { key: 'savings', label: 'Savings', icon: FundOutlined },
 ]
-const titles = { overview: 'Your money', activity: 'Activity', spending: 'Spending history' }
+const titles = { overview: 'Your money', activity: 'Activity', spending: 'Spending history', savings: 'Savings' }
 const rules = [{ required: true, message: 'Enter an amount in RM.' }]
 
 function App() {
-  const [plans, setPlans] = useState(readPlans)
-  const [recurring, setRecurring] = useState(readRecurring)
+  const [savedBudget, setSavedBudget] = useState(readBudget)
+  const [demo, setDemo] = useState(null)
+  const { plans, recurring, deposits, holdings } = demo ?? savedBudget
   const [month, setMonth] = useState(currentMonth)
   const [view, setView] = useState('overview')
   const [dialog, setDialog] = useState(null)
   const transactionAmount = useRef(null)
-  const [storageErrors, setStorageErrors] = useState({})
+  const [alerts, alertsHolder] = Modal.useModal()
+  const [storageError, setStorageError] = useState(false)
+  const [backupOpen, setBackupOpen] = useState(false)
   const plan = getPlan(plans, month)
   const spending = plan.categories.filter(category => category.kind === 'spending')
   const savings = plan.categories.filter(category => category.kind === 'saving')
@@ -40,6 +51,9 @@ function App() {
   const totalOverLimit = categories => categories.reduce((total, category) => (
     total + Math.max(0, (usedByCategory.get(category.id) ?? 0) - category.limit)
   ), 0)
+  const remainingSpending = spending.reduce((total, category) => (
+    total + Math.max(0, category.limit - (usedByCategory.get(category.id) ?? 0))
+  ), 0)
   const overspent = totalOverLimit(spending)
   const extraSavings = totalOverLimit(savings)
   const freeAfterOverages = unallocated - overspent - extraSavings
@@ -48,26 +62,64 @@ function App() {
     window.scrollTo(0, 0)
   }
 
-  function storeData(key, data) {
-    let failed = false
-    try {
-      localStorage.setItem(key, JSON.stringify(data))
-    } catch {
-      failed = true
+  function toggleDemo() {
+    if (demo) {
+      setMonth(demo.previousMonth)
+      setDemo(null)
+    } else {
+      setDemo({ ...createDemoBudget(), previousMonth: month })
+      setMonth(currentMonth)
     }
-    setStorageErrors(errors => ({ ...errors, [key]: failed }))
+    window.scrollTo(0, 0)
   }
 
-  function updatePlans(updated) {
-    storeData(storageKey, updated)
-    setPlans(updated)
+  function updateBudget(changes) {
+    if (demo) {
+      setDemo(previous => ({ ...previous, ...changes }))
+      return
+    }
+    const updated = { ...savedBudget, ...changes }
+    setStorageError(!writeBudget(updated))
+    setSavedBudget(updated)
+  }
+
+  function restoreBudget(budget) {
+    if (!writeBudget(budget)) return false
+    setSavedBudget(budget)
+    setStorageError(false)
+    setBackupOpen(false)
+    setMonth(currentMonth)
+    navigate('overview')
+    return true
   }
 
   function updatePlan(changes) {
-    updatePlans({ ...plans, [month]: { ...plan, ...changes } })
+    updateBudget({ plans: { ...plans, [month]: { ...plan, ...changes } } })
   }
 
   const allEntries = Object.values(plans).flatMap(item => item.entries)
+  const totalSaved = sumBy(allEntries.filter(entry => entry.kind === 'saving'), 'amount')
+  const activeDeposits = deposits.filter(deposit => deposit.status === 'locked')
+  const depositValue = sumBy(activeDeposits, 'amount')
+  const reservedSavings = sumBy(activeDeposits.filter(deposit => deposit.fromSavings !== false), 'amount')
+  const invested = summarizeHoldings(holdings)
+  const freeSavings = totalSaved + invested.realized - reservedSavings - invested.committed
+  const totalTracked = freeSavings + depositValue + invested.value
+
+  function canReduceSavings(previous, replacement) {
+    if (previous?.kind !== 'saving') return true
+    const replacementSavings = replacement?.kind === 'saving' ? replacement.amount : 0
+    if (replacementSavings >= previous.amount || freeSavings - previous.amount + replacementSavings >= 0) return true
+    alerts.warning({
+      title: 'Some savings are set aside',
+      content: 'Review your fixed deposits and investments on the Savings page before reducing these savings.',
+    })
+    return false
+  }
+
+  function removeTransaction(entry) {
+    if (canReduceSavings(entry)) updatePlan({ entries: plan.entries.filter(item => item.id !== entry.id) })
+  }
 
   function saveTransaction(values) {
     const destinationMonth = values.date.slice(0, 7)
@@ -88,6 +140,7 @@ function App() {
       recordedAt: new Date().toISOString(),
       ...(bill && { recurringId: bill.id, recurringMonth: bill.occurrenceMonth }),
     }
+    if (!canReduceSavings(previous, entry)) return
     const updated = { ...plans }
     if (previous && month !== destinationMonth) {
       updated[month] = { ...plan, entries: plan.entries.filter(item => item.id !== previous.id) }
@@ -96,9 +149,13 @@ function App() {
       ? destination.entries.map(item => item.id === previous.id ? entry : item)
       : [entry, ...destination.entries]
     updated[destinationMonth] = { ...destination, entries }
-    updatePlans(updated)
+    updateBudget({ plans: updated })
     setMonth(destinationMonth)
     setDialog(null)
+  }
+
+  function closeCategory() {
+    setDialog(dialog.fromPlan ? { type: 'plan' } : null)
   }
 
   function saveCategory(values) {
@@ -111,7 +168,7 @@ function App() {
       image: values.image,
     }
     updatePlan({ categories: dialog.category ? plan.categories.map(item => item.id === category.id ? category : item) : [...plan.categories, category] })
-    setDialog(null)
+    closeCategory()
   }
 
   function categoryPanel(kind, items) {
@@ -167,7 +224,7 @@ function App() {
               <div className="category-name"><strong>{label}</strong><small>{categoryName} · {entry.date}</small></div>
               <strong>{money(entry.amount)}</strong>
               <button className="icon-button" aria-label={`Edit transaction: ${label}`} onClick={() => setDialog({ type: 'entry', entry })}><EditOutlined aria-hidden="true" /></button>
-              <Popconfirm title="Remove this entry?" description="The category balance will be recalculated." onConfirm={() => updatePlan({ entries: plan.entries.filter(item => item.id !== entry.id) })}><button className="icon-button" aria-label={`Remove ${label}`}><DeleteOutlined /></button></Popconfirm>
+              <Popconfirm title="Remove this entry?" description="The category balance will be recalculated." onConfirm={() => removeTransaction(entry)}><button className="icon-button" aria-label={`Remove ${label}`}><DeleteOutlined /></button></Popconfirm>
             </div>
           )
         })}
@@ -181,6 +238,7 @@ function App() {
   const usedInAnyMonth = editingCategory && (hasEntries || Object.values(plans).some(item => item.entries.some(entry => entry.category === editingCategory.id)))
   return (
     <div className="shell">
+      {alertsHolder}
       <header className="app-header">
         <div className="header-inner">
           <button className="brand" aria-label="Duit home" onClick={() => navigate('overview')}><span className="brand-mark"><WalletOutlined aria-hidden="true" /></span> duit<span className="brand-dot">.</span></button>
@@ -190,10 +248,15 @@ function App() {
               return <button key={item.key} aria-current={view === item.key ? 'page' : undefined} onClick={() => navigate(item.key)}><Icon aria-hidden="true" /><span>{item.label}</span></button>
             })}
           </nav>
-          <span className="device-status"><span className="status-dot" /> Saved on this device</span>
+          <div className="header-controls">
+            <span className="device-status"><span className="status-dot" /> Saved on this device</span>
+            {!demo && <button type="button" className="demo-toggle" onClick={() => setBackupOpen(true)}>Backup</button>}
+            <button type="button" className="demo-toggle" aria-pressed={Boolean(demo)} onClick={toggleDemo}>{demo ? 'Exit demo' : 'Try demo'}</button>
+          </div>
         </div>
       </header>
       <main className="content">
+        {demo && <p className="demo-notice" role="status"><strong>Demo data</strong><span>Changes here won’t affect your budget.</span></p>}
         <header className="page-heading">
           <h1>{titles[view]}</h1>
           {view !== 'spending' && <div className="month-control" role="group" aria-label="Choose month">
@@ -202,14 +265,28 @@ function App() {
             <button className="icon-button" aria-label="Next month" onClick={() => setMonth(shiftMonth(month, 1))}><RightOutlined aria-hidden="true" /></button>
           </div>}
         </header>
-        {Object.values(storageErrors).some(Boolean) && <p className="alert" role="alert">Browser storage is unavailable. These changes may be lost when you close or reload the app.</p>}
-        {view === 'spending' && <Spending plans={plans} month={month} onOpenMonth={period => { setMonth(period); navigate('activity') }} />}
+        {!demo && storageError && <p className="alert" role="alert">Duit couldn’t save these changes on this device. Download a backup before closing or reloading.</p>}
+        {view === 'spending' && <Spending key={demo ? 'demo' : 'personal'} plans={plans} month={month} onOpenMonth={period => { setMonth(period); navigate('activity') }} />}
+        {view === 'savings' && <>
+          <section className="panel holdings-summary" aria-label="Where your money is">
+            <div className="holdings-worth"><span>Total tracked</span><strong>{money(totalTracked)}</strong></div>
+            <div className="savings-balances" aria-label="Savings breakdown">
+              <div><span>Free savings</span><strong>{money(freeSavings)}</strong></div>
+              <div><span>Fixed deposits</span><strong>{money(depositValue)}</strong></div>
+              <div><span>Investments</span><strong>{money(invested.value)}</strong></div>
+            </div>
+          </section>
+          <div className="savings-layout">
+            <div className="holding-panels">
+              <FixedDeposits key={demo ? 'demo-fds' : 'personal-fds'} deposits={deposits} available={freeSavings} onChange={updated => updateBudget({ deposits: updated })} />
+              <InvestmentHoldings key={demo ? 'demo-investments' : 'personal-investments'} holdings={holdings} freeSavings={freeSavings} onChange={updated => updateBudget({ holdings: updated })} />
+            </div>
+            {categoryPanel('saving', savings)}
+          </div>
+        </>}
         {view === 'activity' && <>
           <div className="activity-actions"><button className="primary" onClick={() => setDialog({ type: 'entry' })}><PlusOutlined aria-hidden="true" /> Add expense</button></div>
-          <Recurring rules={recurring} month={month} categories={spending} entries={allEntries} onChange={updated => {
-            storeData('budget-recurring-v1', updated)
-            setRecurring(updated)
-          }} onReview={bill => setDialog({ type: 'entry', recurring: bill })} />
+          <Recurring rules={recurring} month={month} categories={spending} entries={allEntries} onChange={updated => updateBudget({ recurring: updated })} onReview={bill => setDialog({ type: 'entry', recurring: bill })} />
           {activityPanel()}
         </>}
         {view === 'overview' && <>
@@ -221,12 +298,14 @@ function App() {
             </div>
             <div className="balance-details">
               <div><span>Monthly income</span><strong>{money(plan.income)}</strong><button className="income-edit" onClick={() => setDialog({ type: 'income' })}>Edit income</button></div>
-              <div><span>Planned for this month</span><strong>{money(allocated)}</strong></div>
+              <button className="plan-button" onClick={() => setDialog({ type: 'plan' })}>
+                <span>Planned for this month</span><strong>{money(allocated)}</strong><RightOutlined aria-hidden="true" />
+              </button>
             </div>
           </section>
           <div className="month-totals">
-            <div><span className="section-icon spending"><ShoppingOutlined aria-hidden="true" /></span><div><span>Spent this month</span><strong>{money(spent)}</strong></div></div>
-            <div><span className="section-icon saving"><FundOutlined aria-hidden="true" /></span><div><span>Saved this month</span><strong>{money(saved)}</strong></div></div>
+            <div><span className="section-icon spending"><ShoppingOutlined aria-hidden="true" /></span><div><span>Left in spending budgets</span><strong>{money(remainingSpending)}</strong><small>{money(spent)} spent this month</small></div></div>
+            <div><span className="section-icon saving"><FundOutlined aria-hidden="true" /></span><div><span>Total saved</span><strong>{money(totalSaved)}</strong><small>{money(saved)} saved this month</small></div></div>
           </div>
           {(unallocated < 0 || overspent > 0 || extraSavings > 0 || spent + saved > plan.income) && <div className="alert" role="alert">
             {unallocated < 0 && <div>Category budgets exceed your income by {money(-unallocated)}.</div>}
@@ -239,14 +318,18 @@ function App() {
           {activityPanel(true)}
         </>}
       </main>
-      {dialog && <Modal open title={dialog.type === 'income' ? 'Edit monthly income' : dialog.type === 'entry' ? (dialog.recurring ? 'Review recurring expense' : editingEntry ? 'Edit transaction' : dialog.category?.kind === 'saving' ? 'Add savings' : 'Add expense') : editingCategory ? 'Edit category' : 'Add category'} onCancel={() => setDialog(null)} footer={null} destroyOnHidden afterOpenChange={open => { if (open && dialog.type === 'entry') transactionAmount.current?.focus() }}>
-        {dialog.type === 'entry'
-          ? <TransactionForm amountRef={transactionAmount} plans={plans} month={month} dialog={dialog} onSave={saveTransaction} onCancel={() => setDialog(null)} />
+      {backupOpen && <BackupDialog budget={savedBudget} onRestore={restoreBudget} onClose={() => setBackupOpen(false)} />}
+      {dialog && <Modal open title={dialog.type === 'plan' ? `Plan for ${monthLabel(month)}` : dialog.type === 'income' ? 'Edit monthly income' : dialog.type === 'entry' ? (dialog.recurring ? 'Review recurring expense' : editingEntry ? 'Edit transaction' : dialog.category?.kind === 'saving' ? 'Add savings' : 'Add expense') : editingCategory ? 'Edit category' : 'Add category'} onCancel={() => dialog.type === 'category' ? closeCategory() : setDialog(null)} footer={null} destroyOnHidden afterOpenChange={open => { if (open && dialog.type === 'entry') transactionAmount.current?.focus() }}>
+        {dialog.type === 'plan'
+          ? <PlanBreakdown spending={spending} savings={savings} onClose={() => setDialog(null)}
+            onEdit={category => setDialog({ type: 'category', category, kind: category.kind, fromPlan: true })} />
+          : dialog.type === 'entry'
+            ? <TransactionForm amountRef={transactionAmount} plans={plans} month={month} dialog={dialog} onSave={saveTransaction} onCancel={() => setDialog(null)} />
           : dialog.type === 'category'
             ? <CategoryForm category={editingCategory} kind={dialog.kind} categories={plan.categories} typeLocked={usedInAnyMonth} hasEntries={hasEntries}
-              onSave={saveCategory} onCancel={() => setDialog(null)} onDelete={() => {
+              onSave={saveCategory} onCancel={closeCategory} onDelete={() => {
                 updatePlan({ categories: plan.categories.filter(item => item.id !== editingCategory.id) })
-                setDialog(null)
+                closeCategory()
               }}
             />
             : <Form layout="vertical" requiredMark={false} initialValues={{ amount: plan.income / 100 }} onFinish={values => {

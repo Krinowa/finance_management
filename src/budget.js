@@ -1,4 +1,3 @@
-export const storageKey = 'budget-months-v1'
 export const today = new Date()
 export const currentMonth = monthKey(today)
 
@@ -33,14 +32,6 @@ export function getPlan(plans, month) {
   return previous ? { ...plans[previous], entries: [] } : initialPlan
 }
 
-export function readPlans() {
-  try {
-    return JSON.parse(localStorage.getItem(storageKey)) ?? {}
-  } catch {
-    return {}
-  }
-}
-
 export const sumBy = (items, key) => items.reduce((total, item) => total + item[key], 0)
 export const money = cents => (cents < 0 ? '−' : '') + 'RM ' + (Math.abs(cents) / 100).toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 export const toCents = value => Math.round(Number(value) * 100)
@@ -57,12 +48,4 @@ export function monthlyDueDate(month, day) {
   const lastDay = new Date(shiftMonth(month, 1) + '-01T12:00:00')
   lastDay.setDate(0)
   return `${month}-${String(Math.min(day, lastDay.getDate())).padStart(2, '0')}`
-}
-
-export function readRecurring() {
-  try {
-    return JSON.parse(localStorage.getItem('budget-recurring-v1')) ?? []
-  } catch {
-    return []
-  }
 }

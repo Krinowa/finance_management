@@ -1,9 +1,50 @@
 import { useState } from 'react'
+import { Button, Modal } from 'antd'
+import { RightOutlined } from '@ant-design/icons'
+import { CategoryIcon } from './CategoryForm'
 import { money, monthLabel, shiftMonth } from './budget'
+import SpendingChart from './SpendingChart'
+
+const expenseDate = new Intl.DateTimeFormat('en-MY', { day: 'numeric', month: 'short', year: 'numeric' })
+
+function MonthExpenses({ plan, category, onEdit }) {
+  const entries = (plan?.entries ?? [])
+    .filter(entry => entry.kind === 'spending' && (!category || entry.category === category))
+    .sort((first, second) => second.date.localeCompare(first.date))
+  if (!entries.length) return <p className="expense-detail-empty">No expenses for this month and category.</p>
+
+  return (
+    <div className="expense-details">
+      <ul aria-label="Recorded expenses">
+        {entries.map(entry => {
+          const item = plan.categories.find(candidate => candidate.id === entry.category)
+          const categoryName = item?.name ?? entry.name
+          return (
+            <li key={entry.id}>
+              <span className="category-icon spending"><CategoryIcon category={item} /></span>
+              <div className="category-name">
+                <strong>{entry.note || categoryName}</strong>
+                <small><time dateTime={entry.date}>{expenseDate.format(new Date(entry.date + 'T12:00:00'))}</time>{entry.note && ` · ${categoryName}`}</small>
+              </div>
+              <strong className="expense-detail-amount">{money(entry.amount)}</strong>
+            </li>
+          )
+        })}
+      </ul>
+      <button type="button" className="report-link expense-detail-edit" onClick={onEdit}>Edit in Activity <RightOutlined aria-hidden="true" /></button>
+    </div>
+  )
+}
 
 export default function Spending({ plans, month, onOpenMonth }) {
   const [year, setYear] = useState(month.slice(0, 4))
   const [category, setCategory] = useState('')
+  const [selectedMonth, setSelectedMonth] = useState(null)
+
+  function changeYear(nextYear) {
+    setYear(nextYear)
+    setSelectedMonth(null)
+  }
   const years = new Set([month.slice(0, 4)])
   const categories = new Map()
   const totals = new Map()
@@ -36,7 +77,7 @@ export default function Spending({ plans, month, onOpenMonth }) {
         <div><h2>{year ? `${year} monthly spending` : 'Spending by year'}</h2><p>Savings contributions are excluded.</p></div>
         <div className="report-filters">
           <label>Year
-            <select value={year} onChange={event => setYear(event.target.value)}>
+            <select value={year} onChange={event => changeYear(event.target.value)}>
               <option value="">All years</option>
               {yearOptions.map(option => <option key={option}>{option}</option>)}
             </select>
@@ -49,14 +90,16 @@ export default function Spending({ plans, month, onOpenMonth }) {
           </label>
         </div>
       </div>
-      <table>
+      <SpendingChart key={year} rows={rows} monthly={Boolean(year)} />
+      <table aria-label={year ? `Monthly spending in ${year}` : 'Annual spending totals'}>
         <thead><tr><th scope="col">{year ? 'Month' : 'Year'}</th><th scope="col">Expenses</th><th scope="col">Spent</th></tr></thead>
         <tbody>
           {rows.map(row => (
             <tr key={row.period}>
               <th scope="row">
-                <button className="report-link" onClick={() => year ? onOpenMonth(row.period) : setYear(row.period)}>
-                  {year ? monthLabel(row.period) : row.period}
+                <button type="button" className="report-link month-details-toggle" aria-haspopup={year ? 'dialog' : undefined}
+                  onClick={() => year ? setSelectedMonth(row.period) : changeYear(row.period)}>
+                  {year ? monthLabel(row.period) : row.period}<RightOutlined aria-hidden="true" />
                 </button>
               </th>
               <td>{row.count}</td>
@@ -66,6 +109,11 @@ export default function Spending({ plans, month, onOpenMonth }) {
         </tbody>
         <tfoot><tr><th scope="row">Total</th><td>{total.count}</td><td>{money(total.amount)}</td></tr></tfoot>
       </table>
+      {selectedMonth && <Modal open title={`Expenses for ${monthLabel(selectedMonth)}`}
+        onCancel={() => setSelectedMonth(null)} styles={{ body: { maxHeight: '60dvh', overflowY: 'auto' } }}
+        footer={<Button type="primary" onClick={() => setSelectedMonth(null)}>Done</Button>}>
+        <MonthExpenses plan={plans[selectedMonth]} category={category} onEdit={() => onOpenMonth(selectedMonth)} />
+      </Modal>}
     </section>
   )
 }
